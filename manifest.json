@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Suno Downloader",
-  "version": "1.0.0",
-  "description": "Agrega un botón de descarga en las páginas de canciones de Suno (audio completo, sin filtro muffled).",
+  "version": "1.1.0",
+  "description": "Agrega un botón de descarga en las páginas de canciones de Suno: formato original (M4A/Opus, sin filtro muffled) o MP3 320 kbps.",
   "permissions": ["scripting"],
   "host_permissions": ["https://suno.com/*"],
   "background": {
@@ -14,6 +14,12 @@
       "js": ["content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["lib/lamejs.iife.js"],
+      "matches": ["https://suno.com/*"]
     }
   ],
   "icons": {

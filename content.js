@@ -1,11 +1,13 @@
 // Suno Downloader — content script
-// Inyecta un botón "Descargar" en la barra de acciones de las páginas /song/<uuid>.
+// Inyecta un botón "Descargar" con menú de formatos (M4A original / MP3 320 kbps)
+// en la barra de acciones de las páginas /song/<uuid>.
 
 (() => {
   "use strict";
 
   const BTN_ID = "suno-dl-btn";
   const WRAP_ID = "suno-dl-wrap";
+  const MENU_ID = "suno-dl-menu";
   const SONG_RE = /^\/song\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i;
   const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -19,10 +21,10 @@
   };
 
   // ------------------------------------------------------------------
-  // UI
+  // Iconos
   // ------------------------------------------------------------------
 
-  function svgIcon() {
+  function svgEl(d, extra) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("width", "18");
     svg.setAttribute("height", "18");
@@ -33,19 +35,18 @@
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
     svg.setAttribute("aria-hidden", "true");
-
-    const p1 = document.createElementNS(SVG_NS, "path");
-    p1.setAttribute("d", "M12 3v12");
-    const p2 = document.createElementNS(SVG_NS, "path");
-    p2.setAttribute("d", "m7 10 5 5 5-5");
-    const p3 = document.createElementNS(SVG_NS, "path");
-    p3.setAttribute("d", "M5 21h14");
-
-    svg.appendChild(p1);
-    svg.appendChild(p2);
-    svg.appendChild(p3);
+    if (extra) svg.setAttribute("class", extra);
+    for (const pathD of d) {
+      const p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", pathD);
+      svg.appendChild(p);
+    }
     return svg;
   }
+
+  // ------------------------------------------------------------------
+  // UI
+  // ------------------------------------------------------------------
 
   function makeWrap() {
     const wrap = document.createElement("div");
@@ -57,16 +58,66 @@
     btn.id = BTN_ID;
     btn.className = "suno-dl-btn";
     btn.dataset.state = "idle";
-    btn.title = "Descargar canción (audio completo)";
+    btn.title = "Descargar canción";
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
 
     const label = document.createElement("span");
     label.className = "suno-dl-label";
     label.textContent = "Descargar";
 
-    btn.appendChild(svgIcon());
+    btn.appendChild(svgEl(["M12 3v12", "m7 10 5 5 5-5", "M5 21h14"]));
     btn.appendChild(label);
-    btn.addEventListener("click", onClick);
+    btn.appendChild(svgEl(["m6 9 6 6 6-6"], "suno-dl-caret"));
+    btn.addEventListener("click", onMainClick);
+
+    const menu = document.createElement("div");
+    menu.id = MENU_ID;
+    menu.className = "suno-dl-menu";
+    menu.setAttribute("role", "menu");
+    menu.hidden = true;
+
+    const items = [
+      {
+        fmt: "m4a",
+        title: "Original (.m4a)",
+        sub: "Opus 48 kHz · sin recodificar"
+      },
+      {
+        fmt: "mp3",
+        title: "MP3 320 kbps",
+        sub: "Convierte el audio (tarda unos segundos)"
+      }
+    ];
+
+    for (const it of items) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "suno-dl-item";
+      item.dataset.fmt = it.fmt;
+      item.setAttribute("role", "menuitem");
+
+      const t = document.createElement("span");
+      t.className = "suno-dl-item-title";
+      t.textContent = it.title;
+      const s = document.createElement("span");
+      s.className = "suno-dl-item-sub";
+      s.textContent = it.sub;
+
+      item.appendChild(t);
+      item.appendChild(s);
+      item.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const fmt = item.dataset.fmt;
+        closeMenu();
+        startDownload(fmt);
+      });
+      menu.appendChild(item);
+    }
+
     wrap.appendChild(btn);
+    wrap.appendChild(menu);
     return wrap;
   }
 
@@ -85,7 +136,23 @@
     setState("idle");
     setLabel("Descargar");
     const btn = document.getElementById(BTN_ID);
-    if (btn) btn.title = "Descargar canción (audio completo)";
+    if (btn) btn.title = "Descargar canción";
+  }
+
+  function closeMenu() {
+    const menu = document.getElementById(MENU_ID);
+    if (menu) menu.hidden = true;
+    const btn = document.getElementById(BTN_ID);
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleMenu() {
+    const menu = document.getElementById(MENU_ID);
+    if (!menu) return;
+    const open = menu.hidden;
+    menu.hidden = !open;
+    const btn = document.getElementById(BTN_ID);
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
   function toast(text) {
@@ -111,7 +178,10 @@
 
     const existing = document.getElementById(WRAP_ID);
     if (existing && existing.isConnected) {
-      if (existing.dataset.songId !== songId) existing.dataset.songId = songId;
+      if (existing.dataset.songId !== songId) {
+        existing.dataset.songId = songId;
+        closeMenu();
+      }
       return;
     }
 
@@ -151,18 +221,36 @@
   if (document.documentElement) startObserver();
   else window.addEventListener("DOMContentLoaded", startObserver, { once: true });
 
+  // Cerrar el menú al clickear afuera o con Escape
+  document.addEventListener(
+    "click",
+    (ev) => {
+      const wrap = document.getElementById(WRAP_ID);
+      if (wrap && !wrap.contains(ev.target)) closeMenu();
+    },
+    true
+  );
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  });
+
   // ------------------------------------------------------------------
-  // Click → pedir descarga al background
+  // Click → elegir formato → pedir descarga al background
   // ------------------------------------------------------------------
 
-  function onClick(ev) {
+  function onMainClick(ev) {
     ev.preventDefault();
+    if (busy) return;
+    toggleMenu();
+  }
+
+  function startDownload(format) {
     if (busy) return;
 
     const songId = getSongId();
     if (!songId) return;
 
-    // Nombre de archivo: "Artista - Título.m4a"
+    // Nombre base: "Artista - Título"
     let title = "";
     let artist = "";
     const m = (document.title || "").match(/^(.*?)\s+by\s+(.*?)\s*\|\s*Suno\s*$/i);
@@ -180,17 +268,17 @@
         .replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-    let base = clean((artist ? artist + " - " : "") + (title || "suno-" + songId));
-    base = base.slice(0, 120) || "suno-" + songId;
-    const filename = base + ".m4a";
+    let baseFilename = clean((artist ? artist + " - " : "") + (title || "suno-" + songId));
+    baseFilename = baseFilename.slice(0, 120) || "suno-" + songId;
 
     busy = true;
     clearTimeout(resetTimer);
+    closeMenu();
     setState("working");
-    setLabel("Conectando…");
+    setLabel(format === "mp3" ? "Preparando MP3…" : "Conectando…");
 
     try {
-      chrome.runtime.sendMessage({ type: "SUNO_DL_START", songId, filename }, (resp) => {
+      chrome.runtime.sendMessage({ type: "SUNO_DL_START", songId, baseFilename, format }, (resp) => {
         const err = chrome.runtime.lastError;
         if (err) {
           finishError(err.message || "Error de la extensión");
@@ -231,11 +319,17 @@
     if (!data || data.songId !== getSongId()) return;
 
     if (data.state === "progress") {
-      setLabel("Descargando… " + data.done + "/" + data.total);
+      if (data.stage === "encode") {
+        setLabel("Convirtiendo a MP3… " + data.percent + "%");
+      } else if (data.stage === "decode") {
+        setLabel("Decodificando…");
+      } else {
+        setLabel("Descargando… " + data.done + "/" + data.total);
+      }
     } else if (data.state === "done") {
       busy = false;
       setState("done");
-      setLabel("¡Descargado!");
+      setLabel(data.format === "mp3" ? "¡MP3 descargado!" : "¡Descargado!");
       clearTimeout(resetTimer);
       resetTimer = setTimeout(resetButton, 4000);
     } else if (data.state === "error") {

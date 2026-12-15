@@ -1,8 +1,9 @@
 // Suno Downloader — service worker (MV3)
 //
 // El audio lo entrega el service worker de Suno (/_sw-mango/*) y solo intercepta
-// los fetch hechos desde el contexto de la página. Por eso la descarga se ejecuta
-// en el MAIN world de la pestaña con chrome.scripting.executeScript.
+// los fetch hechos desde el contexto de la página. Por eso la descarga (y la
+// conversión a MP3) se ejecuta en el MAIN world de la pestaña con
+// chrome.scripting.executeScript.
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "SUNO_DL_START") return;
@@ -13,12 +14,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
+  const format = msg.format === "mp3" ? "mp3" : "m4a";
+
   chrome.scripting
     .executeScript({
       target: { tabId },
       world: "MAIN",
       func: sunoMainWorldDownload,
-      args: [String(msg.songId || ""), String(msg.filename || "")]
+      args: [
+        String(msg.songId || ""),
+        String(msg.baseFilename || ""),
+        format,
+        chrome.runtime.getURL("lib/lamejs.iife.js")
+      ]
     })
     .then(() => sendResponse({ ok: true }))
     .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
@@ -28,7 +36,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // Esta función se serializa y se ejecuta en el MAIN world de la página.
 // Tiene que ser 100% autocontenida (no puede referenciar nada de fuera de su cuerpo).
-async function sunoMainWorldDownload(songId, filename) {
+async function sunoMainWorldDownload(songId, baseFilename, format, lameUrl) {
   const emit = (state, extra) => {
     try {
       window.dispatchEvent(
@@ -45,6 +53,19 @@ async function sunoMainWorldDownload(songId, filename) {
   const fail = (message) => {
     emit("error", { message });
     throw new Error(message);
+  };
+
+  const triggerDownload = (blob, name) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.rel = "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
   };
 
   // ------------------------------------------------------------------
@@ -140,8 +161,8 @@ async function sunoMainWorldDownload(songId, filename) {
   if (mapMatch) uris.push(mapMatch[1]);
   for (const s of segUris) uris.push(s);
 
-  const base = location.origin + "/_sw-mango/";
-  const abs = (u) => (/^https?:/i.test(u) ? u : new URL(u, base).toString());
+  const absBase = location.origin + "/_sw-mango/";
+  const abs = (u) => (/^https?:/i.test(u) ? u : new URL(u, absBase).toString());
 
   const total = uris.length;
   const parts = new Array(total);
@@ -156,7 +177,7 @@ async function sunoMainWorldDownload(songId, filename) {
       if (!resp.ok) throw new Error("HTTP " + resp.status + " en la parte " + i);
       parts[i] = new Uint8Array(await resp.arrayBuffer());
       done += 1;
-      emit("progress", { done, total });
+      emit("progress", { stage: "download", done, total });
     }
   };
 
@@ -167,22 +188,109 @@ async function sunoMainWorldDownload(songId, filename) {
     fail("Falló la descarga del audio: " + ((failed.reason && failed.reason.message) || failed.reason));
   }
 
-  // ------------------------------------------------------------------
-  // 5) Ensamblar el MP4 fragmentado y disparar la descarga
-  // ------------------------------------------------------------------
-  const blob = new Blob(parts, { type: "audio/mp4" });
-  if (!blob.size || blob.size < 1024) fail("El archivo descargado parece incompleto.");
+  const outBase = baseFilename || songId;
 
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename || songId + ".m4a";
-  a.rel = "noopener";
-  a.style.display = "none";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 120000);
+  // ------------------------------------------------------------------
+  // 5) Formato original: MP4 fragmentado con Opus → .m4a
+  // ------------------------------------------------------------------
+  if (format !== "mp3") {
+    const blob = new Blob(parts, { type: "audio/mp4" });
+    if (!blob.size || blob.size < 1024) fail("El archivo descargado parece incompleto.");
+    triggerDownload(blob, outBase + ".m4a");
+    emit("done", { bytes: blob.size, format: "m4a" });
+    return;
+  }
 
-  emit("done", { bytes: blob.size, parts: total });
+  // ------------------------------------------------------------------
+  // 5bis) MP3: decodificar con Web Audio y codificar con lamejs (320 kbps)
+  // ------------------------------------------------------------------
+
+  // 5b-1) Decodificar MP4/Opus → PCM
+  emit("progress", { stage: "decode", percent: 0 });
+  const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!AC) fail("Este navegador no soporta decodificación de audio (OfflineAudioContext).");
+
+  let audioBuf;
+  try {
+    const mp4Blob = new Blob(parts, { type: "audio/mp4" });
+    const ctx = new AC(1, 1, 48000);
+    audioBuf = await ctx.decodeAudioData(await mp4Blob.arrayBuffer());
+  } catch (e) {
+    fail("No se pudo decodificar el audio para convertirlo a MP3: " + ((e && e.message) || e));
+  }
+
+  // 5b-2) Cargar lamejs en el MAIN world (web_accessible_resource)
+  let LJ = window.lamejs;
+  if (!LJ || !LJ.Mp3Encoder) {
+    try {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = lameUrl;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("script load error"));
+        (document.head || document.documentElement).appendChild(s);
+      });
+    } catch (e) {
+      fail("No se pudo cargar el codificador MP3 (lamejs).");
+    }
+    LJ = window.lamejs;
+  }
+  if (!LJ || !LJ.Mp3Encoder) fail("El codificador MP3 no quedó disponible.");
+
+  // 5b-3) Codificar a MP3 320 kbps
+  const channels = Math.max(1, Math.min(2, audioBuf.numberOfChannels));
+  const sampleRate = audioBuf.sampleRate || 48000;
+  const left = audioBuf.getChannelData(0);
+  const right = channels > 1 ? audioBuf.getChannelData(1) : null;
+  const len = audioBuf.length;
+  const blockSize = 1152;
+  const l16 = new Int16Array(blockSize);
+  const r16 = right ? new Int16Array(blockSize) : null;
+
+  let encoder;
+  try {
+    encoder = new LJ.Mp3Encoder(channels, sampleRate, 320);
+  } catch (e) {
+    fail("No se pudo inicializar el codificador MP3: " + ((e && e.message) || e));
+  }
+
+  const mp3Parts = [];
+  let lastPct = 0;
+  emit("progress", { stage: "encode", percent: 0 });
+
+  try {
+    for (let i = 0; i < len; i += blockSize) {
+      const n = Math.min(blockSize, len - i);
+      for (let k = 0; k < n; k++) {
+        let v = left[i + k];
+        v = v < -1 ? -1 : v > 1 ? 1 : v;
+        l16[k] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        if (right) {
+          let w = right[i + k];
+          w = w < -1 ? -1 : w > 1 ? 1 : w;
+          r16[k] = w < 0 ? w * 0x8000 : w * 0x7fff;
+        }
+      }
+      const chunk = right
+        ? encoder.encodeBuffer(l16.subarray(0, n), r16.subarray(0, n))
+        : encoder.encodeBuffer(l16.subarray(0, n));
+      if (chunk.length) mp3Parts.push(chunk);
+
+      const pct = Math.min(99, Math.floor(((i + n) / len) * 100));
+      if (pct !== lastPct) {
+        lastPct = pct;
+        emit("progress", { stage: "encode", percent: pct });
+      }
+    }
+    const tail = encoder.flush();
+    if (tail.length) mp3Parts.push(tail);
+  } catch (e) {
+    fail("Falló la conversión a MP3: " + ((e && e.message) || e));
+  }
+
+  const mp3Blob = new Blob(mp3Parts, { type: "audio/mpeg" });
+  if (!mp3Blob.size) fail("El MP3 generado quedó vacío.");
+  triggerDownload(mp3Blob, outBase + ".mp3");
+  emit("done", { bytes: mp3Blob.size, format: "mp3" });
 }
