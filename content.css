@@ -1,0 +1,95 @@
+/* Suno Downloader — estilos del botón y del toast */
+
+.suno-dl-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.suno-dl-floating {
+  position: fixed;
+  right: 24px;
+  bottom: 96px;
+  z-index: 2147483000;
+}
+
+#suno-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 56px;
+  padding: 0 22px;
+  border-radius: 9999px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: rgba(128, 128, 128, 0.16);
+  color: inherit;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+}
+
+#suno-dl-btn:hover {
+  background: rgba(128, 128, 128, 0.28);
+}
+
+#suno-dl-btn:active {
+  transform: translateY(1px);
+}
+
+#suno-dl-btn svg {
+  flex: none;
+}
+
+#suno-dl-btn[data-state="working"] {
+  cursor: progress;
+  opacity: 0.8;
+}
+
+#suno-dl-btn[data-state="done"] {
+  border-color: rgba(74, 222, 128, 0.6);
+  background: rgba(74, 222, 128, 0.18);
+}
+
+#suno-dl-btn[data-state="error"] {
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(248, 113, 113, 0.18);
+}
+
+@media (max-width: 768px) {
+  #suno-dl-btn {
+    height: 44px;
+    padding: 0 16px;
+    font-size: 13px;
+  }
+}
+
+#suno-dl-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%) translateY(12px);
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #1c1c20;
+  color: #f7f4ef;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font: 500 13px/1.4 system-ui, sans-serif;
+  text-align: center;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  z-index: 2147483001;
+}
+
+#suno-dl-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
